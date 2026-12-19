@@ -1,0 +1,51 @@
+plugins {
+    id 'com.android.application'
+}
+
+// Each GitHub build gets a higher version, so a new APK installs over the old one.
+def runNumber = (System.getenv('GITHUB_RUN_NUMBER') ?: '1').toInteger()
+
+android {
+    namespace 'com.albaqarah.app'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId 'com.albaqarah.app'
+        minSdk 26
+        targetSdk 34
+        versionCode runNumber
+        versionName "1.0.${runNumber}"
+    }
+
+    signingConfigs {
+        release {
+            storeFile file('albaqarah.keystore')
+            storePassword 'albaqarah123'
+            keyAlias 'albaqarah'
+            keyPassword 'albaqarah123'
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.release
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    lint {
+        abortOnError false
+        checkReleaseBuilds false
+    }
+}
+
+dependencies {
+    implementation 'androidx.core:core:1.13.1'
+    implementation 'androidx.recyclerview:recyclerview:1.3.2'
+    implementation 'androidx.viewpager2:viewpager2:1.1.0'
+}

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Al-Baqarah</string>
+
+    <color name="page_day">#FFFDF6</color>
+    <color name="page_night">#141414</color>
+    <color name="bar_day">#1B5E20</color>
+    <color name="bar_night">#202020</color>
+    <color name="icon_bg">#1B5E20</color>
+
+    <style name="AppTheme" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/page_day</item>
+        <item name="android:statusBarColor">@color/bar_day</item>
+        <item name="android:colorAccent">@color/bar_day</item>
+    </style>
+</resources>
