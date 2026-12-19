@@ -1,0 +1,52 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+defaults:
+  run:
+    working-directory: AlBaqarah
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+
+      - name: Download Mushaf pages and Alafasy recitation
+        run: bash scripts/fetch_assets.sh
+
+      - name: Build APK
+        run: gradle assembleRelease --no-daemon --stacktrace
+
+      - name: Name the APK
+        run: cp app/build/outputs/apk/release/app-release.apk Al-Baqarah.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Al-Baqarah-apk
+          path: AlBaqarah/Al-Baqarah.apk
+
+      - name: Publish to Releases (download it from your phone)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: Al-Baqarah v1.0.${{ github.run_number }}
+          files: AlBaqarah/Al-Baqarah.apk
