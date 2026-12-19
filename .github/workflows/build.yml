@@ -8,10 +8,6 @@ on:
 permissions:
   contents: write
 
-defaults:
-  run:
-    working-directory: AlBaqarah
-
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -42,11 +38,11 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: Al-Baqarah-apk
-          path: AlBaqarah/Al-Baqarah.apk
+          path: Al-Baqarah.apk
 
       - name: Publish to Releases (download it from your phone)
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v1.0.${{ github.run_number }}
           name: Al-Baqarah v1.0.${{ github.run_number }}
-          files: AlBaqarah/Al-Baqarah.apk
+          files: Al-Baqarah.apk
