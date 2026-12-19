@@ -80,4 +80,66 @@ public final class PageData {
     public static void saveNight(Context c, boolean night) {
         prefs(c).edit().putBoolean("night", night).apply();
     }
+
+    // ---- recitation mode ----
+
+    /** Repeat the page you are on forever. */
+    public static final int MODE_PAGE = 0;
+    /** Play pages A to B in order, each page N times, then start again from A. */
+    public static final int MODE_RANGE = 1;
+
+    public static int savedMode(Context c) {
+        return prefs(c).getInt("mode", MODE_PAGE);
+    }
+
+    public static int savedRangeStart(Context c) {
+        return clampPage(prefs(c).getInt("rangeStart", FIRST_PAGE));
+    }
+
+    public static int savedRangeEnd(Context c) {
+        return clampPage(prefs(c).getInt("rangeEnd", LAST_PAGE));
+    }
+
+    public static int savedRepeats(Context c) {
+        int r = prefs(c).getInt("repeats", 1);
+        return Math.max(1, Math.min(5, r));
+    }
+
+    public static void saveMode(Context c, int mode, int start, int end, int repeats) {
+        prefs(c).edit()
+                .putInt("mode", mode)
+                .putInt("rangeStart", start)
+                .putInt("rangeEnd", end)
+                .putInt("repeats", repeats)
+                .apply();
+    }
+
+    private static int clampPage(int p) {
+        return Math.max(FIRST_PAGE, Math.min(LAST_PAGE, p));
+    }
+
+    public static String pageLabel(int page) {
+        return "صفحة " + arabicNumber(page);
+    }
+
+    public static String versesShort(int page) {
+        int a = firstVerse(page);
+        int b = lastVerse(page);
+        return a == b ? arabicNumber(a) : arabicNumber(a) + "–" + arabicNumber(b);
+    }
+
+    public static String repeatsLabel(int r) {
+        switch (r) {
+            case 1: return "مرة واحدة";
+            case 2: return "مرتان";
+            default: return arabicNumber(r) + " مرات";
+        }
+    }
+
+    public static String modeSummary(int mode, int start, int end, int repeats) {
+        if (mode != MODE_RANGE) return "تكرار الصفحة";
+        String s = "من " + arabicNumber(start) + " إلى " + arabicNumber(end);
+        if (repeats > 1) s += " · ×" + arabicNumber(repeats);
+        return s;
+    }
 }

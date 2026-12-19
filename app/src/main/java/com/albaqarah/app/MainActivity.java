@@ -12,6 +12,7 @@ import android.os.Bundle;
 import android.os.IBinder;
 import android.view.View;
 import android.widget.ImageButton;
+import android.widget.ImageView;
 import android.widget.TextView;
 
 import androidx.viewpager2.widget.ViewPager2;
@@ -23,8 +24,11 @@ public class MainActivity extends Activity implements PlaybackService.Listener {
     private ImageButton nightButton;
     private TextView title;
     private TextView subtitle;
+    private TextView modeLabel;
+    private ImageView modeIcon;
     private View root;
     private View topBar;
+    private View bottomBar;
     private PageAdapter adapter;
 
     private PlaybackService service;
@@ -38,7 +42,12 @@ public class MainActivity extends Activity implements PlaybackService.Listener {
             service = ((PlaybackService.LocalBinder) binder).get();
             service.setListener(MainActivity.this);
             int page = currentPage();
-            if (service.getPage() == page) {
+            int servicePage = service.getPage();
+            if (service.isPlaying() && servicePage >= PageData.FIRST_PAGE && servicePage != page) {
+                // Range mode moved on while the app was closed: follow it.
+                pausedByUser = false;
+                pager.setCurrentItem(servicePage - PageData.FIRST_PAGE, false);
+            } else if (servicePage == page) {
                 pausedByUser = !service.isPlaying();
             } else if (pausedByUser) {
                 service.loadPageOnly(page);
@@ -61,11 +70,14 @@ public class MainActivity extends Activity implements PlaybackService.Listener {
 
         root = findViewById(R.id.root);
         topBar = findViewById(R.id.topBar);
+        bottomBar = findViewById(R.id.bottomBar);
         pager = findViewById(R.id.pager);
         playButton = findViewById(R.id.playButton);
         nightButton = findViewById(R.id.nightButton);
         title = findViewById(R.id.title);
         subtitle = findViewById(R.id.subtitle);
+        modeLabel = findViewById(R.id.modeLabel);
+        modeIcon = findViewById(R.id.modeIcon);
 
         night = PageData.savedNight(this);
         adapter = new PageAdapter(this, night);
@@ -91,8 +103,12 @@ public class MainActivity extends Activity implements PlaybackService.Listener {
             PageData.saveNight(this, night);
             applyTheme();
         });
+        findViewById(R.id.titleBox).setOnClickListener(v -> openPagePicker());
+        findViewById(R.id.goToButton).setOnClickListener(v -> openPagePicker());
+        findViewById(R.id.modeButton).setOnClickListener(v -> openModeDialog());
 
         applyTheme();
+        showMode();
         showPlaying(false);
         askNotificationPermission();
     }
@@ -115,6 +131,10 @@ public class MainActivity extends Activity implements PlaybackService.Listener {
 
     private int currentPage() {
         return pager.getCurrentItem() + PageData.FIRST_PAGE;
+    }
+
+    private void goToPage(int page, boolean smooth) {
+        pager.setCurrentItem(page - PageData.FIRST_PAGE, smooth);
     }
 
     private void onPageChanged(int page) {
@@ -140,10 +160,62 @@ public class MainActivity extends Activity implements PlaybackService.Listener {
         showPlaying(service.isPlaying());
     }
 
+    // ---- dialogs ----
+
+    private void openPagePicker() {
+        Dialogs.showPagePicker(this, night, currentPage(), page -> goToPage(page, false));
+    }
+
+    private void openModeDialog() {
+        Dialogs.showModeDialog(this, night,
+                PageData.savedMode(this),
+                PageData.savedRangeStart(this),
+                PageData.savedRangeEnd(this),
+                PageData.savedRepeats(this),
+                currentPage(),
+                new Dialogs.ModeChosen() {
+                    @Override
+                    public void onPageMode() {
+                        if (service != null) {
+                            service.setPageMode();
+                        } else {
+                            PageData.saveMode(MainActivity.this, PageData.MODE_PAGE,
+                                    PageData.savedRangeStart(MainActivity.this),
+                                    PageData.savedRangeEnd(MainActivity.this),
+                                    PageData.savedRepeats(MainActivity.this));
+                        }
+                        showMode();
+                    }
+
+                    @Override
+                    public void onRange(int start, int end, int repeats) {
+                        pausedByUser = false;
+                        if (service != null) {
+                            // Start the sound at page A first, so the swipe below doesn't restart it.
+                            service.startRange(start, end, repeats);
+                        } else {
+                            PageData.saveMode(MainActivity.this, PageData.MODE_RANGE, start, end, repeats);
+                        }
+                        goToPage(Math.min(start, end), false);
+                        showMode();
+                        if (service != null) showPlaying(service.isPlaying());
+                    }
+                });
+    }
+
+    // ---- service callbacks ----
+
     @Override
     public void onPlaybackStateChanged(boolean playing) {
         runOnUiThread(() -> showPlaying(playing));
     }
+
+    @Override
+    public void onPageAdvanced(int page) {
+        runOnUiThread(() -> goToPage(page, true));
+    }
+
+    // ---- UI ----
 
     private void showPlaying(boolean playing) {
         playButton.setImageResource(playing ? R.drawable.ic_pause : R.drawable.ic_play);
@@ -152,7 +224,16 @@ public class MainActivity extends Activity implements PlaybackService.Listener {
 
     private void showPageInfo(int page) {
         title.setText(PageData.title(page));
-        subtitle.setText(PageData.verses(page));
+        subtitle.setText(PageData.verses(page) + "  ▾");
+    }
+
+    private void showMode() {
+        int mode = PageData.savedMode(this);
+        modeLabel.setText(PageData.modeSummary(mode,
+                PageData.savedRangeStart(this),
+                PageData.savedRangeEnd(this),
+                PageData.savedRepeats(this)));
+        modeIcon.setImageResource(mode == PageData.MODE_RANGE ? R.drawable.ic_range : R.drawable.ic_repeat_one);
     }
 
     private void applyTheme() {
@@ -160,14 +241,9 @@ public class MainActivity extends Activity implements PlaybackService.Listener {
         int barColor = getColor(night ? R.color.bar_night : R.color.bar_day);
         root.setBackgroundColor(pageColor);
         topBar.setBackgroundColor(barColor);
+        bottomBar.setBackgroundColor(barColor);
         getWindow().setStatusBarColor(barColor);
-        getWindow().setNavigationBarColor(pageColor);
-        if (Build.VERSION.SDK_INT >= 26) {
-            int flags = getWindow().getDecorView().getSystemUiVisibility();
-            if (night) flags &= ~View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
-            else flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
-            getWindow().getDecorView().setSystemUiVisibility(flags);
-        }
+        getWindow().setNavigationBarColor(barColor);
         nightButton.setImageResource(night ? R.drawable.ic_day : R.drawable.ic_night);
         nightButton.setContentDescription(night ? "الوضع النهاري" : "الوضع الليلي");
         ColorStateList white = ColorStateList.valueOf(0xFFFFFFFF);

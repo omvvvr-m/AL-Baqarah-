@@ -26,8 +26,10 @@ import androidx.core.app.ServiceCompat;
 import androidx.core.content.ContextCompat;
 
 /**
- * Plays the current page's recitation on a loop. Runs as a foreground service while
- * playing, so it keeps going with the screen off or the app in the background.
+ * Plays the recitation. Two modes:
+ * - MODE_PAGE: the current page loops forever.
+ * - MODE_RANGE: pages A..B play in order (each page N times), then back to A, forever.
+ *   The service moves to the next page itself, so it keeps going with the screen off.
  */
 public class PlaybackService extends Service implements AudioManager.OnAudioFocusChangeListener {
 
@@ -38,6 +40,9 @@ public class PlaybackService extends Service implements AudioManager.OnAudioFocu
 
     public interface Listener {
         void onPlaybackStateChanged(boolean playing);
+
+        /** The service moved to another page by itself (range mode). */
+        void onPageAdvanced(int page);
     }
 
     public class LocalBinder extends Binder {
@@ -57,9 +62,17 @@ public class PlaybackService extends Service implements AudioManager.OnAudioFocu
     private boolean playing;
     private boolean resumeOnFocusGain;
     private boolean noisyRegistered;
+    private boolean notificationShown;
     private Listener listener;
     private AudioManager audioManager;
     private AudioFocusRequest focusRequest;
+
+    private int mode;
+    private int rangeStart;
+    private int rangeEnd;
+    private int repeats;
+    /** How many times the current page has finished playing (range mode). */
+    private int timesPlayed;
 
     /** Pauses when headphones are unplugged, like any music app. */
     private final BroadcastReceiver noisyReceiver = new BroadcastReceiver() {
@@ -81,6 +94,11 @@ public class PlaybackService extends Service implements AudioManager.OnAudioFocu
                 CHANNEL_ID, "التلاوة", NotificationManager.IMPORTANCE_LOW);
         channel.setShowBadge(false);
         getSystemService(NotificationManager.class).createNotificationChannel(channel);
+
+        mode = PageData.savedMode(this);
+        rangeStart = PageData.savedRangeStart(this);
+        rangeEnd = PageData.savedRangeEnd(this);
+        repeats = PageData.savedRepeats(this);
     }
 
     @Override
@@ -129,7 +147,31 @@ public class PlaybackService extends Service implements AudioManager.OnAudioFocu
         return page;
     }
 
-    /** Switches to a page and starts looping it. */
+    public int getMode() {
+        return mode;
+    }
+
+    /** Switch to "repeat the page I'm on". Keeps playing the current page. */
+    public void setPageMode() {
+        mode = PageData.MODE_PAGE;
+        PageData.saveMode(this, mode, rangeStart, rangeEnd, repeats);
+        if (player != null) player.setLooping(true);
+        timesPlayed = 0;
+    }
+
+    /** Switch to "pages A to B" and start from the beginning of page A. */
+    public void startRange(int start, int end, int timesEach) {
+        mode = PageData.MODE_RANGE;
+        rangeStart = Math.min(start, end);
+        rangeEnd = Math.max(start, end);
+        repeats = Math.max(1, Math.min(5, timesEach));
+        PageData.saveMode(this, mode, rangeStart, rangeEnd, repeats);
+        loadPage(rangeStart);
+        PageData.savePage(this, rangeStart);
+        play();
+    }
+
+    /** Switches to a page and plays it from its beginning. */
     public void playPage(int newPage) {
         if (newPage != page || player == null) {
             loadPage(newPage);
@@ -144,8 +186,8 @@ public class PlaybackService extends Service implements AudioManager.OnAudioFocu
             loadPage(newPage);
             if (wasPlaying) {
                 pause(false);
-            } else {
-                updateNotificationIfShown();
+            } else if (notificationShown) {
+                postNotification();
             }
         }
     }
@@ -164,18 +206,42 @@ public class PlaybackService extends Service implements AudioManager.OnAudioFocu
         releasePlayer();
         page = newPage;
         playing = false;
+        timesPlayed = 0;
         MediaPlayer mp = new MediaPlayer();
         try (AssetFileDescriptor afd = getAssets().openFd(PageData.audioAsset(newPage))) {
             mp.setAudioAttributes(attributes);
             mp.setWakeMode(this, PowerManager.PARTIAL_WAKE_LOCK);
             mp.setDataSource(afd.getFileDescriptor(), afd.getStartOffset(), afd.getLength());
-            mp.setLooping(true);
+            mp.setLooping(mode == PageData.MODE_PAGE);
+            mp.setOnCompletionListener(m -> onPageFinished());
             mp.prepare();
             player = mp;
         } catch (Exception e) {
             mp.release();
             player = null;
         }
+    }
+
+    /** Range mode: the page ended. Repeat it, or move on to the next page. */
+    private void onPageFinished() {
+        if (mode != PageData.MODE_RANGE || !playing || player == null) return;
+        timesPlayed++;
+        if (timesPlayed < repeats) {
+            player.seekTo(0);
+            player.start();
+            return;
+        }
+        int next = (page < rangeStart || page >= rangeEnd) ? rangeStart : page + 1;
+        loadPage(next);
+        PageData.savePage(this, next);
+        if (player == null) {
+            pause(false);
+            return;
+        }
+        player.start();
+        playing = true;
+        updateForegroundNotification();
+        if (listener != null) listener.onPageAdvanced(next);
     }
 
     private void play() {
@@ -187,6 +253,7 @@ public class PlaybackService extends Service implements AudioManager.OnAudioFocu
         int result = audioManager.requestAudioFocus(focusRequest);
         if (result != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) return;
 
+        player.setLooping(mode == PageData.MODE_PAGE);
         player.setVolume(1f, 1f);
         player.start();
         playing = true;
@@ -227,6 +294,7 @@ public class PlaybackService extends Service implements AudioManager.OnAudioFocu
 
     private void releasePlayer() {
         if (player != null) {
+            player.setOnCompletionListener(null);
             player.release();
             player = null;
         }
@@ -284,8 +352,6 @@ public class PlaybackService extends Service implements AudioManager.OnAudioFocu
 
     // ---- notification (shows on the lock screen with a play/pause button) ----
 
-    private boolean notificationShown;
-
     private Notification buildNotification() {
         Intent open = new Intent(this, MainActivity.class)
                 .setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
@@ -300,7 +366,8 @@ public class PlaybackService extends Service implements AudioManager.OnAudioFocu
         return new NotificationCompat.Builder(this, CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_stat_book)
                 .setContentTitle(PageData.title(shownPage))
-                .setContentText(PageData.verses(shownPage) + " · مشاري العفاسي")
+                .setContentText(PageData.verses(shownPage) + " · "
+                        + PageData.modeSummary(mode, rangeStart, rangeEnd, repeats))
                 .setContentIntent(openPi)
                 .addAction(playing ? R.drawable.ic_pause : R.drawable.ic_play,
                         playing ? "إيقاف مؤقت" : "تشغيل", togglePi)
@@ -313,16 +380,19 @@ public class PlaybackService extends Service implements AudioManager.OnAudioFocu
                 .build();
     }
 
+    private boolean canPostNotifications() {
+        return Build.VERSION.SDK_INT < 33
+                || checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                == PackageManager.PERMISSION_GRANTED;
+    }
+
     private void postNotification() {
-        if (Build.VERSION.SDK_INT >= 33
-                && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
-                != PackageManager.PERMISSION_GRANTED) {
-            return;
-        }
+        if (!canPostNotifications()) return;
         getSystemService(NotificationManager.class).notify(NOTIFICATION_ID, buildNotification());
     }
 
-    private void updateNotificationIfShown() {
-        if (notificationShown) postNotification();
+    /** Refreshes the notification text after an automatic page change. */
+    private void updateForegroundNotification() {
+        postNotification();
     }
 }
